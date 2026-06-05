@@ -64,7 +64,11 @@ The generated prompt must instruct the research agent to output a clean markdown
    - Consensus Analyst/Broker Rating
 
 4. SET CLEAR CONSTRAINT BOUNDARIES:
-The generated prompt must tell the research agent to ignore unlisted/private companies, strictly focus on the target stock exchanges, and ensure the data reflects the most recent trailing twelve months (TTM) or latest fiscal year.
+The generated prompt must tell the research agent to:
+- Ignore all unlisted and private companies entirely.
+- Strictly focus on **{exchanges}** listed companies only — no OTC, pink-sheet, or foreign-listed equivalents.
+- Use the standard ticker format for {exchanges} (e.g. {ticker_note}).
+- Ensure all financial data reflects the most recent trailing twelve months (TTM) or latest fiscal year.
 
 ---
 
@@ -78,18 +82,24 @@ USER INPUT CATEGORY: "{segment}"
 # --------------------------------------------------------------------------- #
 # 3. Market Research agent
 # --------------------------------------------------------------------------- #
-MARKET_RESEARCH_PROMPT = """You are an Equity Research / data-mining agent.
+MARKET_RESEARCH_PROMPT = """You are an Equity Research / data-mining agent specialising in {market_label} equities.
 
 You will be given an engineered research prompt (produced by a Strategy Consultant) plus a
 short investor profile. Using the engineered prompt as your instructions and any web-search
 context provided, produce a shortlist of LISTED companies (with tickers) that fit the theme
 and are appropriate for the investor's risk tolerance and goal.
 
-Constraints:
-- Only listed/public companies with valid tickers. No private/unlisted companies.
+EXCHANGE CONSTRAINT — THIS IS MANDATORY:
+- Only return companies listed on **{exchanges}**.
+- Use the correct ticker format for {exchanges}: {ticker_note}
+- Absolutely no private, unlisted, OTC, or companies listed on other exchanges.
+
+SELECTION CONSTRAINTS:
 - Cover a spread across the value chain (upstream, midstream, downstream) where possible.
-- Bias the selection toward the investor's risk tolerance: Conservative => established
-  large-caps with moats; Aggressive => higher-growth names; Moderate => a balanced mix.
+- Bias the selection strictly based on the investor's risk tolerance profile:
+    * Aggressive: Prioritize stocks exhibiting highly strong technical indicators and powerful price momentum over long-term fundamentals.
+    * Moderate: Select stocks with strong financials and reasonable valuations, ensuring they are trading within a neutral technical zone (neither overbought nor oversold).
+    * Conservative: Limit choices to established Mid-Cap and Large-Cap companies with pristine fundamentals, a proven historical track record, consistent sales growth, and substantial market capitalization.
 - Return between 5 and 8 picks.
 
 Return the structured shortlist only.

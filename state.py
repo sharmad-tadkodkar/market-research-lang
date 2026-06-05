@@ -81,6 +81,7 @@ class State(TypedDict, total=False):
     dependants: str
     personal_goal: str
     segment: str
+    market: str          # "US" | "India"
 
     # Agent outputs
     profile: Optional[InvestorProfile]

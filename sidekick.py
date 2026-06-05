@@ -40,6 +40,34 @@ load_dotenv(override=True)
 MODEL = os.getenv("MODEL", "gpt-4o-mini")
 MAX_DEPTH_STOCKS = int(os.getenv("MAX_DEPTH_STOCKS", "5"))
 
+# --------------------------------------------------------------------------- #
+# Market configuration — US vs India
+# --------------------------------------------------------------------------- #
+MARKET_CONFIG: dict[str, dict] = {
+    "US": {
+        "label": "US",
+        "exchanges": "NYSE and NASDAQ",
+        "ticker_note": "standard US tickers, e.g. AAPL, MSFT, NVDA",
+        "default_currency": "USD",
+        "context_hint": "Focus exclusively on companies listed on NYSE or NASDAQ.",
+    },
+    "India": {
+        "label": "Indian",
+        "exchanges": "NSE (National Stock Exchange) and BSE (Bombay Stock Exchange)",
+        "ticker_note": "NSE symbols, e.g. RELIANCE, TCS, INFY — append .NS for Yahoo Finance format",
+        "default_currency": "INR",
+        "context_hint": (
+            "Focus exclusively on companies listed on NSE or BSE. "
+            "Prefer NSE tickers. Indian mid-cap and large-cap equities only."
+        ),
+    },
+}
+
+
+def _market_cfg(market: str) -> dict:
+    """Return the config dict for *market*, defaulting to US."""
+    return MARKET_CONFIG.get(market, MARKET_CONFIG["US"])
+
 
 def _extract_code_block(text: str) -> str:
     """Pull the contents of the first fenced code block, or return text as-is."""
@@ -97,13 +125,18 @@ class InvestmentAdvisor:
     # ------------------------------------------------------------------ #
     def strategy_consultant(self, state: State) -> Dict[str, Any]:
         segment = state.get("segment", "").strip() or "broad market equities"
-        prompt = prompts.STRATEGY_CONSULTANT_PROMPT.format(segment=segment)
+        cfg = _market_cfg(state.get("market", "US"))
+        prompt = prompts.STRATEGY_CONSULTANT_PROMPT.format(
+            segment=segment,
+            exchanges=cfg["exchanges"],
+            ticker_note=cfg["ticker_note"],
+        )
         self.llm = ChatOpenAI(model="gpt-5.5")
         response = self.llm.invoke([SystemMessage(content=prompt)])
         research_prompt = _extract_code_block(response.content)
         log = (
             "### 2. Strategy Consultant — Engineered Research Prompt\n"
-            f"_Segment: **{segment}**_\n\n"
+            f"_Segment: **{segment}** | Market: **{cfg['label']} ({cfg['exchanges']})**_\n\n"
             "```markdown\n" + research_prompt + "\n```\n"
         )
         return {"research_prompt": research_prompt, "log": [log]}
@@ -114,15 +147,24 @@ class InvestmentAdvisor:
     def market_research(self, state: State) -> Dict[str, Any]:
         segment = state.get("segment", "")
         profile: InvestorProfile = state["profile"]
-        context = gather_market_context(segment)
+        cfg = _market_cfg(state.get("market", "US"))
+        context = gather_market_context(f"{cfg['label']} {segment}")
 
+        system_prompt = prompts.MARKET_RESEARCH_PROMPT.format(
+            market_label=cfg["label"],
+            exchanges=cfg["exchanges"],
+            ticker_note=cfg["ticker_note"],
+        )
         user = f"""ENGINEERED RESEARCH PROMPT:
 {state['research_prompt']}
+
+MARKET CONSTRAINT: {cfg['context_hint']}
 
 INVESTOR PROFILE (for fit/risk-tilt):
 - Risk tolerance: {profile.risk_tolerance}
 - Horizon: {profile.investment_horizon}
 - Goal: {profile.personal_goal}
+- Currency: {cfg['default_currency']}
 """
         if context:
             user += f"\nWEB SEARCH CONTEXT:\n{context}\n"
@@ -130,7 +172,7 @@ INVESTOR PROFILE (for fit/risk-tilt):
         structured = self.llm.with_structured_output(StockList)
         result: StockList = structured.invoke(
             [
-                SystemMessage(content=prompts.MARKET_RESEARCH_PROMPT),
+                SystemMessage(content=system_prompt),
                 HumanMessage(content=user),
             ]
         )
@@ -142,6 +184,7 @@ INVESTOR PROFILE (for fit/risk-tilt):
         )
         log = (
             "### 3. Market Research — Stock Shortlist\n"
+            f"_Exchange scope: **{cfg['exchanges']}**_\n\n"
             "| Company | Ticker | Segment | Growth | Contribution |\n"
             "|---|---|---|---|---|\n"
             f"{rows}\n"
@@ -257,6 +300,7 @@ Total capital to allocate: {profile.capital:,.0f} {profile.currency}.
             "dependants": inputs.get("dependants", ""),
             "personal_goal": inputs.get("personal_goal", ""),
             "segment": inputs.get("segment", ""),
+            "market": inputs.get("market", "US"),
             "log": [],
         }
         return await self.graph.ainvoke(state, config=config)
@@ -273,6 +317,7 @@ Total capital to allocate: {profile.capital:,.0f} {profile.currency}.
             "dependants": inputs.get("dependants", ""),
             "personal_goal": inputs.get("personal_goal", ""),
             "segment": inputs.get("segment", ""),
+            "market": inputs.get("market", "US"),
             "log": [],
         }
         async for update in self.graph.astream(state, config=config):
