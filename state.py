@@ -10,7 +10,7 @@ five specialised agents:
 from __future__ import annotations
 
 import operator
-from typing import Annotated, List, Optional
+from typing import Annotated, List, Literal, Optional
 
 from typing_extensions import TypedDict
 from pydantic import BaseModel, Field
@@ -68,6 +68,38 @@ class StockReport(BaseModel):
     signal: str = Field(description="Buy / Hold / Sell summary signal")
 
 
+class StrategyEvaluation(BaseModel):
+    """Head-of-Investments verdict on the proposed final strategy."""
+
+    approved: bool = Field(
+        description="True only if the strategy is fit to present to the client as-is"
+    )
+    score: int = Field(description="Quality / fit score from 1 (poor) to 10 (excellent)")
+    target_agent: Literal[
+        "strategy_consultant", "market_research", "investment_specialist"
+    ] = Field(
+        default="investment_specialist",
+        description=(
+            "The EARLIEST upstream agent that must act to fix the strategy when rejected: "
+            "'strategy_consultant' to re-frame the theme/value chain, 'market_research' to "
+            "re-select stocks, or 'investment_specialist' to only re-size positions."
+        ),
+    )
+    feedback: str = Field(
+        description="Specific, actionable critique ADDRESSED TO the target_agent by name: "
+        "risk-profile misalignment, concentration, hidden risks, arithmetic that fails to "
+        "reconcile to capital, etc."
+    )
+    suggested_sectors: List[str] = Field(
+        default_factory=list,
+        description=(
+            "0-2 sectors OUTSIDE the client's chosen segment to add for diversification. "
+            "Populate ONLY when the fix genuinely requires expanding beyond the theme — this "
+            "triggers an explicit client-consent step. Leave empty for in-theme fixes."
+        ),
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Graph state
 # --------------------------------------------------------------------------- #
@@ -89,6 +121,14 @@ class State(TypedDict, total=False):
     stock_picks: List[StockPick]
     stock_reports: List[StockReport]
     final_strategy: str
+
+    # Head-of-Investments evaluation loop
+    evaluation: Optional[StrategyEvaluation]
+    revision_count: int
+
+    # Human-in-the-loop sector consent
+    approved_sectors: List[str]      # sectors the client agreed to add (may be empty)
+    sector_consent_done: bool        # latches True once consent has been asked
 
     # Human-readable progress log (streamed to the UI)
     log: Annotated[List[str], operator.add]

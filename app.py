@@ -7,7 +7,7 @@ five agents and streams each agent's output into the report panel.
 
 import gradio as gr
 
-from sidekick import InvestmentAdvisor, MARKET_CONFIG
+from agents import InvestmentAdvisor, MARKET_CONFIG
 
 
 # --------------------------------------------------------------------------- #
@@ -21,6 +21,39 @@ def suggest_currency(market: str) -> str:
 # --------------------------------------------------------------------------- #
 # Main pipeline runner (async generator → live streaming into the report pane)
 # --------------------------------------------------------------------------- #
+STAGE_LABELS = {
+    "investment_consultant": "🧾 Investment Consultant gathering requirements…",
+    "strategy_consultant": "🧠 Strategy Consultant engineering the research prompt…",
+    "market_research": "🔎 Market Research shortlisting stocks…",
+    "depth_research": "📑 Depth Research writing per-stock reports…",
+    "investment_specialist": "💼 Investment Specialist building the final strategy…",
+    "investment_evaluator": "🧑‍⚖️ Head of Investments reviewing the strategy…",
+    "sector_consent": "⏸️ Awaiting your decision on sector expansion…",
+}
+
+
+def _hidden_consent():
+    """Return the no-op updates that keep the consent panel hidden."""
+    return gr.update(visible=False), gr.update(), gr.update()
+
+
+def _show_consent(payload):
+    """Build the updates that reveal the consent panel for a sector decision."""
+    sectors = payload.get("suggested_sectors", [])
+    question = payload.get("question", "")
+    reason = payload.get("reason", "")
+    text = (
+        "### 🧑‍⚖️ Client consent required\n"
+        f"{question}\n\n"
+        f"_Rationale from the Head of Investments:_ {reason}"
+    )
+    return (
+        gr.update(visible=True),
+        gr.update(value=text),
+        gr.update(choices=sectors, value=sectors),
+    )
+
+
 async def run_pipeline(
     market, capital, currency, risk, age,
     occupation, marital_status, dependants, personal_goal, segment,
@@ -40,24 +73,53 @@ async def run_pipeline(
         "segment": segment,
     }
 
-    cfg = MARKET_CONFIG.get(market, MARKET_CONFIG["US"])
     market_badge = f"🇺🇸 US (NYSE / NASDAQ)" if market == "US" else "🇮🇳 India (NSE / BSE)"
-
     report = f"# 📈 Investment Advisory Report\n**Market:** {market_badge}\n\n"
-    yield report + "_Running the agent pipeline…_"
+    # outputs: report, advisor_state, consent_panel, consent_md, sector_choices
+    yield report + "_Running the agent pipeline…_", advisor, *_hidden_consent()
 
-    stage_labels = {
-        "investment_consultant": "🧾 Investment Consultant gathering requirements…",
-        "strategy_consultant": "🧠 Strategy Consultant engineering the research prompt…",
-        "market_research": "🔎 Market Research shortlisting stocks…",
-        "depth_research": "📑 Depth Research writing per-stock reports…",
-        "investment_specialist": "💼 Investment Specialist building the final strategy…",
-    }
+    async for node_name, payload in advisor.stream(inputs):
+        if node_name == "__interrupt__":
+            # Pause for client consent — reveal the panel and stop until a button fires.
+            yield report, advisor, *_show_consent(payload)
+            return
+        report += payload + "\n\n---\n\n"
+        next_hint = STAGE_LABELS.get(node_name, "")
+        yield report + (f"_{next_hint}_" if next_hint else ""), advisor, *_hidden_consent()
 
-    async for node_name, log in advisor.stream(inputs):
-        report += log + "\n\n---\n\n"
-        next_hint = stage_labels.get(node_name, "")
-        yield report + (f"_{next_hint}_" if next_hint else "")
+
+async def resume_pipeline(advisor, approved, chosen_sectors, report):
+    """Resume a paused run after the client approves or declines sector expansion."""
+    if advisor is None:
+        yield report, *_hidden_consent()
+        return
+
+    decision = {"approved": bool(approved), "sectors": list(chosen_sectors or [])}
+    decided = (
+        f"_You approved: {', '.join(chosen_sectors) or '(none)'}_"
+        if approved
+        else "_You declined cross-sector expansion._"
+    )
+    report = f"{report}\n\n{decided}\n\n---\n\n"
+    yield report, *_hidden_consent()
+
+    async for node_name, payload in advisor.resume(decision):
+        if node_name == "__interrupt__":  # guarded: only one consent per run
+            yield report, *_show_consent(payload)
+            return
+        report += payload + "\n\n---\n\n"
+        next_hint = STAGE_LABELS.get(node_name, "")
+        yield report + (f"_{next_hint}_" if next_hint else ""), *_hidden_consent()
+
+
+async def approve_sectors(advisor, chosen_sectors, report):
+    async for out in resume_pipeline(advisor, True, chosen_sectors, report):
+        yield out
+
+
+async def decline_sectors(advisor, report):
+    async for out in resume_pipeline(advisor, False, [], report):
+        yield out
 
 
 # --------------------------------------------------------------------------- #
@@ -126,9 +188,23 @@ with gr.Blocks(
             run_button = gr.Button("🚀 Generate Investment Strategy", variant="primary")
 
         # ------------------------------------------------------------------ #
-        # Right column — streaming report
+        # Right column — streaming report + consent gate
         # ------------------------------------------------------------------ #
         with gr.Column(scale=2):
+            # Holds the live advisor so the consent buttons resume the same run.
+            advisor_state = gr.State(None)
+
+            # Human-in-the-loop consent panel (hidden until the Head of Investments
+            # recommends expanding beyond the chosen theme).
+            with gr.Group(visible=False) as consent_panel:
+                consent_md = gr.Markdown()
+                sector_choices = gr.CheckboxGroup(
+                    choices=[], label="Sectors to add", interactive=True
+                )
+                with gr.Row():
+                    approve_button = gr.Button("✅ Approve & broaden", variant="primary")
+                    decline_button = gr.Button("✋ Decline, keep my theme")
+
             report = gr.Markdown(
                 "_Fill in your profile and a market segment on the left, "
                 "then click **Generate Investment Strategy**._",
@@ -146,7 +222,9 @@ with gr.Blocks(
         outputs=[currency],
     )
 
-    # Run the pipeline
+    consent_outputs = [report, advisor_state, consent_panel, consent_md, sector_choices]
+
+    # Run the pipeline (streams until completion or a consent pause)
     run_button.click(
         fn=run_pipeline,
         inputs=[
@@ -161,7 +239,19 @@ with gr.Blocks(
             personal_goal,
             segment,
         ],
-        outputs=[report],
+        outputs=consent_outputs,
+    )
+
+    # Consent decisions resume the same paused run
+    approve_button.click(
+        fn=approve_sectors,
+        inputs=[advisor_state, sector_choices, report],
+        outputs=[report, consent_panel, consent_md, sector_choices],
+    )
+    decline_button.click(
+        fn=decline_sectors,
+        inputs=[advisor_state, report],
+        outputs=[report, consent_panel, consent_md, sector_choices],
     )
 
 

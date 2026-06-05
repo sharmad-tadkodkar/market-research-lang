@@ -28,8 +28,8 @@ the Gradio UI streams live.
 
 - `state.py` — graph `State` and Pydantic schemas (`InvestorProfile`, `StockList`, `StockReport`).
 - `prompts.py` — system prompts for each agent (includes the verbatim Strategy Consultant spec).
-- `sidekick_tools.py` — best-effort web-search helpers (Serper).
-- `sidekick.py` — `InvestmentAdvisor`: the five agent nodes + LangGraph wiring.
+- `agent_tools.py` — best-effort web-search helpers (Serper).
+- `agents.py` — `InvestmentAdvisor`: the five agent nodes + LangGraph wiring.
 - `app.py` — Gradio front-end.
 
 ## Setup
